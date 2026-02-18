@@ -6,6 +6,7 @@ Enhanced with:
 - Table Detection & ROI Segmentation
 - Medical Spelling Correction (rapidfuzz)
 - Structured Data Extraction
+- PaddleOCR v5 for scanned images and handwritten text
 """
 
 import os
@@ -44,6 +45,28 @@ except ImportError:
     TESSERACT_AVAILABLE = False
     pytesseract = None
     logger.warning("Tesseract not available")
+
+# PaddleOCR - Best for scanned images, PDFs, and handwritten text
+try:
+    from paddleocr import PaddleOCR
+    import os
+    # Suppress PaddleOCR connectivity check
+    os.environ["PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK"] = "True"
+    PADDLEOCR_AVAILABLE = True
+    # Initialize PaddleOCR with minimal arguments for v5 compatibility
+    paddle_ocr = PaddleOCR(
+        use_angle_cls=True,
+        lang='en'
+    )
+    logger.info("PaddleOCR initialized successfully")
+except ImportError:
+    PADDLEOCR_AVAILABLE = False
+    paddle_ocr = None
+    logger.warning("PaddleOCR not available - using Tesseract fallback")
+except Exception as e:
+    PADDLEOCR_AVAILABLE = False
+    paddle_ocr = None
+    logger.warning(f"PaddleOCR init error: {e}")
 
 try:
     from pdf2image import convert_from_path
@@ -123,12 +146,84 @@ class MedicalSpellingCorrector:
 
 
 class AdvancedOCRPipeline:
-    """Medical-grade OCR pipeline with enhanced preprocessing"""
+    """Medical-grade OCR pipeline with enhanced preprocessing and PaddleOCR"""
     
     def __init__(self):
         self.supported_image_formats = ['.jpg', '.jpeg', '.png', '.bmp', '.tiff', '.tif']
         self.supported_pdf_formats = ['.pdf']
         self.spelling_corrector = MedicalSpellingCorrector(MEDICAL_DICTIONARY)
+        self.paddle_ocr = paddle_ocr  # Use global PaddleOCR instance
+    
+    def extract_with_paddleocr(self, image: np.ndarray) -> str:
+        """Extract text using PaddleOCR - best for scanned/handwritten text"""
+        if not PADDLEOCR_AVAILABLE or self.paddle_ocr is None:
+            return ""
+        
+        try:
+            # PaddleOCR v5 uses ocr() without cls parameter
+            result = self.paddle_ocr.ocr(image)
+            
+            if not result or not result[0]:
+                return ""
+            
+            # Extract text from PaddleOCR result
+            # Result format: [[[box], (text, confidence)], ...]
+            lines = []
+            for line in result[0]:
+                if line and len(line) >= 2:
+                    text_info = line[1]
+                    if text_info and len(text_info) >= 1:
+                        text = text_info[0]
+                        lines.append(text)
+            
+            return '\n'.join(lines)
+        except Exception as e:
+            logger.error(f"PaddleOCR extraction error: {e}")
+            return ""
+            return ""
+    
+    def extract_with_tesseract(self, image: np.ndarray) -> str:
+        """Extract text using Tesseract OCR"""
+        if not TESSERACT_AVAILABLE:
+            return ""
+        
+        try:
+            custom_config = r'--oem 3 --psm 6 -c preserve_interword_spaces=1'
+            text = pytesseract.image_to_string(image, config=custom_config)
+            return text.strip()
+        except Exception as e:
+            logger.error(f"Tesseract extraction error: {e}")
+            return ""
+    
+    def hybrid_extract(self, image: np.ndarray, preprocessed: np.ndarray = None) -> str:
+        """
+        Hybrid extraction using both PaddleOCR and Tesseract
+        PaddleOCR is primary (better for scanned/handwritten)
+        Tesseract is fallback/supplementary
+        """
+        paddle_text = ""
+        tesseract_text = ""
+        
+        # Try PaddleOCR first (better for scanned images and handwritten text)
+        if PADDLEOCR_AVAILABLE:
+            paddle_text = self.extract_with_paddleocr(image)
+            logger.info(f"PaddleOCR extracted {len(paddle_text)} chars")
+        
+        # Also try Tesseract on preprocessed image
+        if TESSERACT_AVAILABLE and preprocessed is not None:
+            tesseract_text = self.extract_with_tesseract(preprocessed)
+            logger.info(f"Tesseract extracted {len(tesseract_text)} chars")
+        
+        # Use PaddleOCR if it has reasonable content
+        if paddle_text and len(paddle_text) > 50:
+            return paddle_text
+        
+        # Fall back to Tesseract if PaddleOCR failed or had little content
+        if tesseract_text and len(tesseract_text) > len(paddle_text):
+            return tesseract_text
+        
+        # Return whatever we got
+        return paddle_text if paddle_text else tesseract_text
     
     def preprocess_image(self, image: np.ndarray) -> np.ndarray:
         """Advanced image preprocessing with CLAHE, denoising, deskew"""
@@ -209,7 +304,7 @@ class AdvancedOCRPipeline:
             return [image]
 
     def extract_text_from_image(self, image_path: str) -> str:
-        """Extract text from image with enhanced preprocessing"""
+        """Extract text from image using PaddleOCR + Tesseract hybrid approach"""
         if not os.path.exists(image_path):
             return ""
         try:
@@ -217,31 +312,40 @@ class AdvancedOCRPipeline:
                 image = cv2.imread(image_path)
                 if image is None:
                     return self._fallback_extract(image_path)
+                
+                # Preprocess for Tesseract
                 processed = self.preprocess_image(image)
-                if TESSERACT_AVAILABLE:
-                    custom_config = r'--oem 3 --psm 6 -c preserve_interword_spaces=1'
-                    text = pytesseract.image_to_string(processed, config=custom_config)
-                    text = self.spelling_corrector.correct_text(text)
-                    return text.strip()
+                
+                # Use hybrid extraction (PaddleOCR + Tesseract)
+                text = self.hybrid_extract(image, processed)
+                
+                # Apply medical spelling correction
+                text = self.spelling_corrector.correct_text(text)
+                return text.strip()
             return self._fallback_extract(image_path)
         except Exception as e:
             logger.error(f"Image extraction error: {e}")
             return self._fallback_extract(image_path)
 
     def extract_text_from_pdf(self, pdf_path: str) -> str:
-        """Extract text from PDF with enhanced processing"""
+        """Extract text from PDF using PaddleOCR + Tesseract hybrid approach"""
         if not os.path.exists(pdf_path):
             return ""
         try:
             all_text = []
-            if PDF2IMAGE_AVAILABLE and CV2_AVAILABLE and TESSERACT_AVAILABLE:
+            if PDF2IMAGE_AVAILABLE and CV2_AVAILABLE:
                 images = convert_from_path(pdf_path, dpi=300)
                 for pil_image in images:
+                    # Convert PIL to OpenCV format
                     cv_image = cv2.cvtColor(np.array(pil_image), cv2.COLOR_RGB2BGR)
+                    
+                    # Preprocess for Tesseract
                     processed = self.preprocess_image(cv_image)
-                    custom_config = r'--oem 3 --psm 6 -c preserve_interword_spaces=1'
-                    text = pytesseract.image_to_string(processed, config=custom_config)
+                    
+                    # Use hybrid extraction (PaddleOCR + Tesseract)
+                    text = self.hybrid_extract(cv_image, processed)
                     all_text.append(text)
+                
                 combined = '\n'.join(all_text)
                 combined = self.spelling_corrector.correct_text(combined)
                 return combined.strip()
@@ -251,7 +355,7 @@ class AdvancedOCRPipeline:
             return self._fallback_pdf_extract(pdf_path)
 
     def extract_structured_data(self, file_path: str) -> Dict[str, Any]:
-        """Extract structured lab data from medical report"""
+        """Extract structured lab data from medical report using PaddleOCR + Tesseract"""
         result = {"raw_text": "", "structured_data": [], "tables_found": 0, "confidence": 0.0}
         if not os.path.exists(file_path):
             return result
@@ -261,17 +365,22 @@ class AdvancedOCRPipeline:
                 if image is None:
                     result["raw_text"] = self.extract_text(file_path)
                     return result
+                
                 processed = self.preprocess_image(image)
                 tables = self.detect_table_regions(processed)
                 result["tables_found"] = len(tables)
+                
                 all_text = []
                 all_data = []
-                for table in tables:
-                    if TESSERACT_AVAILABLE:
-                        text = pytesseract.image_to_string(table, config=r'--oem 3 --psm 6')
-                        all_text.append(text)
-                        parsed = self._parse_lab_values(text)
-                        all_data.extend(parsed)
+                
+                for idx, table in enumerate(tables):
+                    # Use hybrid extraction for each table region
+                    table_processed = self.preprocess_image(table) if len(table.shape) == 3 else table
+                    text = self.hybrid_extract(table, table_processed)
+                    all_text.append(text)
+                    parsed = self._parse_lab_values(text)
+                    all_data.extend(parsed)
+                
                 result["raw_text"] = self.spelling_corrector.correct_text('\n'.join(all_text))
                 result["structured_data"] = all_data
                 result["confidence"] = sum(d.get('confidence', 0) for d in all_data) / len(all_data) if all_data else 0

@@ -23,7 +23,9 @@ import {
   Brain,
   Pill,
   Beaker,
-  AlertCircle
+  AlertCircle,
+  Eye,
+  ExternalLink
 } from 'lucide-react';
 
 const DoctorDashboard = () => {
@@ -224,6 +226,17 @@ const DoctorDashboard = () => {
               </div>
             </div>
             <div className="report-actions">
+              <button 
+                className="btn btn-secondary"
+                onClick={() => {
+                  const baseUrl = process.env.REACT_APP_API_URL || 'http://localhost:8000';
+                  window.open(`${baseUrl}${currentReport.file_url}`, '_blank');
+                }}
+              >
+                <Eye size={16} />
+                View Original Report
+                <ExternalLink size={12} />
+              </button>
               {!extractedData && (
                 <button 
                   className="btn btn-primary"
@@ -249,6 +262,48 @@ const DoctorDashboard = () => {
           {/* Extracted Data Display */}
           {extractedData && (
             <div className="extracted-data-grid">
+              {/* Patient Info from Report */}
+              {extractedData.patient_info && (
+                <div className="card patient-info-card">
+                  <h3>
+                    <Users size={18} />
+                    Patient Information (Extracted from Report)
+                  </h3>
+                  <div className="patient-details">
+                    {extractedData.patient_info.name && (
+                      <div className="detail-row">
+                        <span className="label">Name:</span>
+                        <span className="value">{extractedData.patient_info.name}</span>
+                      </div>
+                    )}
+                    {extractedData.patient_info.age && (
+                      <div className="detail-row">
+                        <span className="label">Age:</span>
+                        <span className="value">{extractedData.patient_info.age} years</span>
+                      </div>
+                    )}
+                    {extractedData.patient_info.gender && (
+                      <div className="detail-row">
+                        <span className="label">Gender:</span>
+                        <span className="value">{extractedData.patient_info.gender}</span>
+                      </div>
+                    )}
+                    {extractedData.patient_info.date && (
+                      <div className="detail-row">
+                        <span className="label">Report Date:</span>
+                        <span className="value">{extractedData.patient_info.date}</span>
+                      </div>
+                    )}
+                    {extractedData.patient_info.registration_number && (
+                      <div className="detail-row">
+                        <span className="label">Reg No:</span>
+                        <span className="value">{extractedData.patient_info.registration_number}</span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
               {/* Clinical Summary */}
               {extractedData.clinical_summary && (
                 <div className="card clinical-summary">
@@ -293,12 +348,24 @@ const DoctorDashboard = () => {
                         {extractedData.lab_values.map((lab, idx) => (
                           <tr key={idx} className={lab.status !== 'normal' ? 'abnormal' : ''}>
                             <td>{lab.name}</td>
-                            <td>{lab.value} {lab.unit}</td>
+                            <td className={lab.status !== 'normal' ? 'value-abnormal' : ''}>
+                              <strong>{lab.value}</strong> {lab.unit}
+                            </td>
                             <td>{lab.reference_range || '-'}</td>
                             <td>
+                              {lab.status === 'critical-high' && (
+                                <span className="status critical-high">
+                                  <AlertTriangle size={14} /> Critical High
+                                </span>
+                              )}
                               {lab.status === 'high' && (
                                 <span className="status high">
                                   <TrendingUp size={14} /> High
+                                </span>
+                              )}
+                              {lab.status === 'critical-low' && (
+                                <span className="status critical-low">
+                                  <AlertTriangle size={14} /> Critical Low
                                 </span>
                               )}
                               {lab.status === 'low' && (

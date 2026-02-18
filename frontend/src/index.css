@@ -1627,6 +1627,41 @@ td a:hover {
   color: var(--text-primary);
 }
 
+/* Patient Info Card */
+.patient-info-card {
+  background: linear-gradient(135deg, #f0f9ff 0%, #e0f2fe 100%);
+  border: 1px solid #bae6fd;
+}
+
+.patient-info-card h3 {
+  color: #0369a1;
+}
+
+.patient-info-card .patient-details {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 0.75rem;
+}
+
+.patient-info-card .detail-row {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.patient-info-card .detail-row .label {
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.patient-info-card .detail-row .value {
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
 /* Clinical Summary Card */
 .clinical-summary .risk-badge {
   display: inline-block;
@@ -1711,6 +1746,14 @@ td a:hover {
   background: rgba(239, 68, 68, 0.05);
 }
 
+.lab-table tr.abnormal td.value-abnormal {
+  font-weight: 600;
+}
+
+.lab-table tr.abnormal td.value-abnormal strong {
+  font-size: 1rem;
+}
+
 .lab-table .status {
   display: inline-flex;
   align-items: center;
@@ -1726,9 +1769,21 @@ td a:hover {
   color: #dc2626;
 }
 
+.lab-table .status.critical-high {
+  background: #dc2626;
+  color: white;
+  font-weight: 700;
+}
+
 .lab-table .status.low {
-  background: var(--warning-bg);
-  color: #d97706;
+  background: #dbeafe;
+  color: #1d4ed8;
+}
+
+.lab-table .status.critical-low {
+  background: #1d4ed8;
+  color: white;
+  font-weight: 700;
 }
 
 .lab-table .status.normal {

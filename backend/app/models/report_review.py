@@ -25,6 +25,9 @@ class ExtractedData(Base):
     # Raw extracted text
     raw_text = Column(Text, nullable=True)
     
+    # Patient information extracted from report
+    patient_info = Column(JSON, nullable=True)  # {name, age, gender, date, report_id, registration_number}
+    
     # Structured extracted data
     lab_values = Column(JSON, nullable=True)  # [{name, value, unit, reference_range, status}]
     diseases = Column(JSON, nullable=True)  # [disease names]

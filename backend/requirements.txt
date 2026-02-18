@@ -1,3 +1,6 @@
+# Use CPU-only PyTorch (much smaller, no CUDA)
+--extra-index-url https://download.pytorch.org/whl/cpu
+
 fastapi==0.109.0
 uvicorn==0.27.0
 sqlalchemy==2.0.25
@@ -20,6 +23,10 @@ pytesseract==0.3.10
 pdf2image==1.16.3
 PyPDF2==3.0.1
 Pillow>=10.0.0
+
+# PaddleOCR for better scanned/handwritten text extraction
+paddlepaddle>=2.6.0
+paddleocr>=2.9.0
 
 # Layout Understanding & Document AI
 transformers>=4.36.0

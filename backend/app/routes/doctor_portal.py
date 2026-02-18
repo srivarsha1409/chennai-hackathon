@@ -109,6 +109,7 @@ def get_patient_report(
     if report.extracted_data:
         extracted_data = {
             "raw_text": report.extracted_data.raw_text,
+            "patient_info": report.extracted_data.patient_info,
             "lab_values": report.extracted_data.lab_values,
             "diseases": report.extracted_data.diseases,
             "medications": report.extracted_data.medications,
@@ -165,6 +166,7 @@ def extract_report_data(
             "message": "Report already extracted",
             "extracted_data": {
                 "raw_text": report.extracted_data.raw_text,
+                "patient_info": report.extracted_data.patient_info,
                 "lab_values": report.extracted_data.lab_values,
                 "diseases": report.extracted_data.diseases,
                 "medications": report.extracted_data.medications,
@@ -207,6 +209,7 @@ def extract_report_data(
     extracted = ExtractedData(
         report_id=report_id,
         raw_text=result.get("raw_text"),
+        patient_info=result.get("patient_info"),
         lab_values=result.get("lab_values"),
         diseases=result.get("diseases"),
         medications=result.get("medications"),

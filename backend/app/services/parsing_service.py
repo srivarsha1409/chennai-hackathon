@@ -56,6 +56,60 @@ class StructuredParser:
     def _compile_patterns(self):
         """Compile regex patterns for extraction"""
         
+        # Pattern 0: Medical lab report format (most common)
+        # Example: "Blood Glucose RANDOM* 81 75 - 125 mg/dL"
+        # Example: "HAEMOGLOBIN* 11.2 12-15 g/dL"
+        # Example: "CREATININE* 0.6 0.5 - 0.9 mg/dL"
+        self.pattern_lab_report = re.compile(
+            r'([A-Za-z][A-Za-z\s\-\/\(\)]+?)\*?\s+'
+            r'(\d+\.?\d*)\s+'
+            r'(\d+\.?\d*)\s*[\-–]\s*(\d+\.?\d*)\s*'
+            r'([a-zA-Z%°\/\s\.]+)',
+            re.IGNORECASE
+        )
+        
+        # Pattern 0b: Lab report with pipe separator in reference
+        # Example: "Total WBC COUNT* 3030 | 4000 - 11300 Cells/cumm"
+        self.pattern_lab_pipe = re.compile(
+            r'([A-Za-z][A-Za-z\s]+(?:COUNT|TOTAL)?)\*?\s+'
+            r'(\d+\.?\d*)\s*\|?\s*'
+            r'(\d+\.?\d*)\s*[\-–]\s*(\d+\.?\d*)\s*'
+            r'([a-zA-Z%°\/\.\s]+)',
+            re.IGNORECASE
+        )
+        
+        # Pattern 0c: Lab report with "Upto" format
+        # Example: "URIC ACID* 4.7 Upto 5.7 mg/dL"
+        # Example: "Cholesterol TOTAL* 167 Upto 200 mg/dL"
+        self.pattern_upto = re.compile(
+            r'([A-Za-z][A-Za-z\s]+(?:ACID|TOTAL)?)\*?\s+'
+            r'(\d+\.?\d*)\s+'
+            r'(?:Upto|Up to|<)\s*(\d+\.?\d*)\s*'
+            r'([a-zA-Z%°\/\.\s]+)',
+            re.IGNORECASE
+        )
+        
+        # Pattern 0d: Lab report with "More than" format  
+        # Example: "eGFR* 86.95 More than 60 mL/min/1.73 m2"
+        self.pattern_morethan = re.compile(
+            r'([A-Za-z][A-Za-z\s]+)\*?\s+'
+            r'(\d+\.?\d*)\s+'
+            r'(?:More than|>)\s*(\d+\.?\d*)\s*'
+            r'([a-zA-Z%°\/\.\s\d]+)',
+            re.IGNORECASE
+        )
+        
+        # Pattern 0e: Percentage values
+        # Example: "Pcv* 35.3 35-47%"
+        # Example: "POLYMORPHS 84 45 - 75 %"
+        self.pattern_percent = re.compile(
+            r'([A-Za-z][A-Za-z\s]+)\*?\s+'
+            r'(\d+\.?\d*)\s+'
+            r'(\d+\.?\d*)\s*[\-–]\s*(\d+\.?\d*)\s*'
+            r'(%)',
+            re.IGNORECASE
+        )
+        
         # Pattern 1: Standard format with colon
         # Example: "Hemoglobin: 14.5 g/dL (12.0-16.0)"
         self.pattern_colon = re.compile(
@@ -151,6 +205,38 @@ class StructuredParser:
         
         return "normal"
     
+    def determine_status(
+        self, 
+        value: float, 
+        ref_min: Optional[float], 
+        ref_max: Optional[float],
+        flag_text: str = None
+    ) -> str:
+        """
+        Determine status with severity: critical-high, high, critical-low, low, normal
+        """
+        flag = self.determine_flag(value, ref_min, ref_max, flag_text)
+        
+        if flag == "normal":
+            return "normal"
+        
+        # Calculate severity based on deviation
+        if ref_min is not None and ref_max is not None:
+            range_size = ref_max - ref_min
+            if range_size > 0:
+                if flag == "low":
+                    deviation = ((ref_min - value) / range_size) * 100
+                    if deviation > 50:
+                        return "critical-low"
+                    return "low"
+                elif flag == "high":
+                    deviation = ((value - ref_max) / range_size) * 100
+                    if deviation > 50:
+                        return "critical-high"
+                    return "high"
+        
+        return flag
+    
     def get_reference_range(self, test_name: str) -> Tuple[Optional[float], Optional[float], str]:
         """Get reference range from dictionary"""
         name_lower = test_name.lower()
@@ -173,7 +259,154 @@ class StructuredParser:
         
         line = line.strip()
         
+        # Skip header/label lines
+        skip_keywords = ['test name', 'result', 'reference', 'unit', 'normal', 'biological', 
+                         'patient', 'date', 'sample', 'collection', 'report', 'laboratory',
+                         'doctor', 'dr.', 'registered', 'consultant', 'technician']
+        line_lower = line.lower()
+        if any(kw in line_lower for kw in skip_keywords) and not any(c.isdigit() for c in line):
+            return None
+        
         # Try each pattern in order of specificity
+        
+        # Pattern 0: Lab report format (most common for this report type)
+        # Example: "Blood Glucose RANDOM* 81 75 - 125 mg/dL"
+        match = self.pattern_lab_report.search(line)
+        if match:
+            try:
+                test_name = self.normalize_test_name(match.group(1))
+                value = float(match.group(2))
+                ref_min = float(match.group(3))
+                ref_max = float(match.group(4))
+                unit = self.normalize_unit(match.group(5)) if match.group(5) else ""
+                
+                # Clean unit - remove trailing spaces and text
+                unit = unit.strip()
+                if ' ' in unit:
+                    unit = unit.split()[0]
+                
+                flag = self.determine_flag(value, ref_min, ref_max)
+                
+                return LabResult(
+                    test_name=test_name,
+                    value=value,
+                    unit=unit,
+                    reference_min=ref_min,
+                    reference_max=ref_max,
+                    flag=flag,
+                    raw_line=line,
+                    confidence=95.0
+                )
+            except (ValueError, TypeError) as e:
+                pass
+        
+        # Pattern 0b: Pipe separator format
+        # Example: "Total WBC COUNT* 3030 | 4000 - 11300 Cells/cumm"
+        match = self.pattern_lab_pipe.search(line)
+        if match:
+            try:
+                test_name = self.normalize_test_name(match.group(1))
+                value = float(match.group(2))
+                ref_min = float(match.group(3))
+                ref_max = float(match.group(4))
+                unit = self.normalize_unit(match.group(5)) if match.group(5) else ""
+                unit = unit.strip().split()[0] if ' ' in unit.strip() else unit.strip()
+                
+                flag = self.determine_flag(value, ref_min, ref_max)
+                
+                return LabResult(
+                    test_name=test_name,
+                    value=value,
+                    unit=unit,
+                    reference_min=ref_min,
+                    reference_max=ref_max,
+                    flag=flag,
+                    raw_line=line,
+                    confidence=93.0
+                )
+            except (ValueError, TypeError):
+                pass
+        
+        # Pattern 0c: "Upto" format (upper limit only)
+        # Example: "URIC ACID* 4.7 Upto 5.7 mg/dL"
+        match = self.pattern_upto.search(line)
+        if match:
+            try:
+                test_name = self.normalize_test_name(match.group(1))
+                value = float(match.group(2))
+                ref_max = float(match.group(3))
+                ref_min = 0.0  # Lower limit is 0 for "Upto" format
+                unit = self.normalize_unit(match.group(4)) if match.group(4) else ""
+                unit = unit.strip().split()[0] if ' ' in unit.strip() else unit.strip()
+                
+                flag = self.determine_flag(value, ref_min, ref_max)
+                
+                return LabResult(
+                    test_name=test_name,
+                    value=value,
+                    unit=unit,
+                    reference_min=ref_min,
+                    reference_max=ref_max,
+                    flag=flag,
+                    raw_line=line,
+                    confidence=92.0
+                )
+            except (ValueError, TypeError):
+                pass
+        
+        # Pattern 0d: "More than" format (lower limit only)
+        # Example: "eGFR* 86.95 More than 60 mL/min/1.73 m2"
+        match = self.pattern_morethan.search(line)
+        if match:
+            try:
+                test_name = self.normalize_test_name(match.group(1))
+                value = float(match.group(2))
+                ref_min = float(match.group(3))
+                ref_max = None  # No upper limit
+                unit = self.normalize_unit(match.group(4)) if match.group(4) else ""
+                unit = unit.strip().split()[0] if ' ' in unit.strip() else unit.strip()
+                
+                # For "More than" format, check if value is below minimum
+                flag = "low" if value < ref_min else "normal"
+                
+                return LabResult(
+                    test_name=test_name,
+                    value=value,
+                    unit=unit,
+                    reference_min=ref_min,
+                    reference_max=ref_max,
+                    flag=flag,
+                    raw_line=line,
+                    confidence=91.0
+                )
+            except (ValueError, TypeError):
+                pass
+        
+        # Pattern 0e: Percentage format
+        # Example: "Pcv* 35.3 35-47%"
+        match = self.pattern_percent.search(line)
+        if match:
+            try:
+                test_name = self.normalize_test_name(match.group(1))
+                value = float(match.group(2))
+                ref_min = float(match.group(3))
+                ref_max = float(match.group(4))
+                unit = "%"
+                
+                flag = self.determine_flag(value, ref_min, ref_max)
+                
+                return LabResult(
+                    test_name=test_name,
+                    value=value,
+                    unit=unit,
+                    reference_min=ref_min,
+                    reference_max=ref_max,
+                    flag=flag,
+                    raw_line=line,
+                    confidence=90.0
+                )
+            except (ValueError, TypeError):
+                pass
         
         # Pattern 1: Flagged format
         match = self.pattern_flagged.search(line)
@@ -294,30 +527,200 @@ class StructuredParser:
         results = []
         seen_tests = set()
         
-        lines = text.split('\n')
+        logger.info(f"parse_text called with text length: {len(text)}")
         
+        # Define common medical units pattern
+        units_pattern = r'(mg/dL|g/dL|g/L|mEq/L|mmol/L|umol/L|U/L|IU/L|ng/mL|pg/mL|mIU/L|%|Cells/cumm|Cells/uL|Cells/HPF|mL/min(?:/[\d\.]+\s*m2)?|fL|pg|lakhs/cumm|millions/cumm|seconds|ratio|copies/mL)'
+        
+        # Main pattern: TEST NAME* VALUE MIN-MAX UNIT
+        # Example: "Blood Glucose RANDOM* 81 75 - 125 mg/dL"
+        # Use word boundary to ensure we start at a proper word
+        lab_pattern = re.compile(
+            r'(?:^|\s)([A-Z][A-Za-z]+(?:\s+[A-Za-z]+)*)\*\s+(\d+\.?\d*)\s+(\d+\.?\d*)\s*[\-–]\s*(\d+\.?\d*)\s+' + units_pattern,
+            re.IGNORECASE
+        )
+        
+        # Pattern for pipe separator (Total WBC COUNT* 3030 | 4000 - 11300 Cells/cumm)
+        pipe_pattern = re.compile(
+            r'(?:^|\s)([A-Z][A-Za-z]+(?:\s+[A-Za-z]+)*\s+COUNT)\*\s+(\d+)\s*\|\s*(\d+)\s*[\-–]\s*(\d+)\s+' + units_pattern,
+            re.IGNORECASE
+        )
+        
+        # Pattern for "Upto" format (URIC ACID* 4.7 Upto 5.7 mg/dL)
+        upto_pattern = re.compile(
+            r'(?:^|\s)([A-Z][A-Za-z]+(?:\s+[A-Za-z]+)*)\*\s+(\d+\.?\d*)\s+(?:Upto|Up to)\s*(\d+\.?\d*)\s+' + units_pattern,
+            re.IGNORECASE
+        )
+        
+        # Pattern for percentage without asterisk (POLYMORPHS 84 45 - 75 %)
+        percent_pattern = re.compile(
+            r'(?:^|\s)([A-Z][A-Z]+)\s+(\d+\.?\d*)\s+(\d+\.?\d*)\s*[\-–]\s*(\d+\.?\d*)\s+(%)',
+            re.IGNORECASE
+        )
+        
+        # Pattern for tests without asterisk but with standard format
+        # Example: "Specific Gravity 1.010 1.001 - 1.030"
+        no_asterisk_pattern = re.compile(
+            r'(?:^|\s)([A-Z][A-Za-z]+(?:\s+[A-Za-z]+)*)\s+(\d+\.?\d*)\s+(\d+\.?\d*)\s*[\-–]\s*(\d+\.?\d*)(?:\s+' + units_pattern + r')?',
+            re.IGNORECASE
+        )
+        
+        # Extract all matches using each pattern
+        all_matches = []
+        
+        # Helper function to safely extract unit
+        def safe_get_unit(group_value):
+            if not group_value:
+                return ""
+            stripped = group_value.strip()
+            if not stripped:
+                return ""
+            parts = stripped.split()
+            return parts[0] if parts else ""
+        
+        # Standard lab format matches
+        lab_matches_count = 0
+        for match in lab_pattern.finditer(text):
+            try:
+                test_name = match.group(1).strip()
+                value = float(match.group(2))
+                ref_min = float(match.group(3))
+                ref_max = float(match.group(4))
+                unit = safe_get_unit(match.group(5))
+                all_matches.append({
+                    'test_name': test_name,
+                    'value': value,
+                    'ref_min': ref_min,
+                    'ref_max': ref_max,
+                    'unit': unit,
+                    'confidence': 95.0
+                })
+                lab_matches_count += 1
+                logger.info(f"Lab pattern matched: {test_name} = {value} ({ref_min}-{ref_max} {unit})")
+            except (ValueError, TypeError, IndexError) as e:
+                logger.error(f"Lab pattern error: {e}, match groups: {match.groups()}")
+                continue
+        logger.info(f"Lab pattern found {lab_matches_count} matches")
+        
+        # Pipe separator matches
+        for match in pipe_pattern.finditer(text):
+            try:
+                test_name = match.group(1).strip()
+                value = float(match.group(2))
+                ref_min = float(match.group(3))
+                ref_max = float(match.group(4))
+                unit = safe_get_unit(match.group(5))
+                all_matches.append({
+                    'test_name': test_name,
+                    'value': value,
+                    'ref_min': ref_min,
+                    'ref_max': ref_max,
+                    'unit': unit,
+                    'confidence': 93.0
+                })
+            except (ValueError, TypeError, IndexError):
+                continue
+        
+        # Upto format matches
+        for match in upto_pattern.finditer(text):
+            try:
+                test_name = match.group(1).strip()
+                value = float(match.group(2))
+                ref_min = 0.0
+                ref_max = float(match.group(3))
+                unit = safe_get_unit(match.group(4))
+                all_matches.append({
+                    'test_name': test_name,
+                    'value': value,
+                    'ref_min': ref_min,
+                    'ref_max': ref_max,
+                    'unit': unit,
+                    'confidence': 92.0
+                })
+            except (ValueError, TypeError, IndexError):
+                continue
+        
+        # Percentage format matches
+        for match in percent_pattern.finditer(text):
+            try:
+                test_name = match.group(1).strip()
+                value = float(match.group(2))
+                ref_min = float(match.group(3))
+                ref_max = float(match.group(4))
+                unit = "%"
+                all_matches.append({
+                    'test_name': test_name,
+                    'value': value,
+                    'ref_min': ref_min,
+                    'ref_max': ref_max,
+                    'unit': unit,
+                    'confidence': 90.0
+                })
+            except (ValueError, TypeError, IndexError):
+                continue
+        
+        # Also try line-by-line parsing for any additional matches
+        lines = text.split('\n')
         for line in lines:
             result = self.parse_line(line)
-            
             if result:
-                # Avoid duplicates
-                test_key = result.test_name.lower()
-                if test_key not in seen_tests:
-                    seen_tests.add(test_key)
-                    results.append({
-                        "test_name": result.test_name,
-                        "value": result.value,
-                        "unit": result.unit,
-                        "reference_min": result.reference_min,
-                        "reference_max": result.reference_max,
-                        "flag": result.flag,
-                        "raw_line": result.raw_line,
-                        "confidence": result.confidence
-                    })
+                all_matches.append({
+                    'test_name': result.test_name,
+                    'value': result.value,
+                    'ref_min': result.reference_min,
+                    'ref_max': result.reference_max,
+                    'unit': result.unit,
+                    'confidence': result.confidence
+                })
+        
+        # Process all matches and deduplicate
+        for match_data in all_matches:
+            test_name = self.normalize_test_name(match_data['test_name'])
+            
+            # Skip invalid test names
+            skip_names = ['test', 'name', 'result', 'value', 'biological', 'reference', 
+                          'range', 'unit', 'page', 'report', 'of', 'the', 'and', 'for',
+                          'hospital', 'medical', 'center', 'limited', 'india', 'phone',
+                          'requested', 'received', 'reported', 'specimen', 'department',
+                          'excellence', 'healthcare', 'renal', 'package', 'biochemistry',
+                          'macroscopic', 'examination', 'urine', 'microscopic']
+            if test_name.lower() in skip_names or len(test_name) < 2:
+                continue
+            
+            test_key = test_name.lower()
+            if test_key not in seen_tests:
+                seen_tests.add(test_key)
+                
+                value = match_data['value']
+                ref_min = match_data['ref_min']
+                ref_max = match_data['ref_max']
+                unit = self.normalize_unit(match_data['unit'])
+                
+                flag = self.determine_flag(value, ref_min, ref_max)
+                status = self.determine_status(value, ref_min, ref_max)
+                
+                ref_range = ""
+                if ref_min is not None and ref_max is not None:
+                    ref_range = f"{ref_min}-{ref_max}"
+                
+                results.append({
+                    "name": test_name,
+                    "test_name": test_name,
+                    "value": value,
+                    "unit": unit,
+                    "reference_min": ref_min,
+                    "reference_max": ref_max,
+                    "reference_range": ref_range,
+                    "flag": flag,
+                    "status": status,
+                    "raw_line": "",
+                    "confidence": match_data['confidence']
+                })
         
         # Sort by confidence (highest first)
         results.sort(key=lambda x: x["confidence"], reverse=True)
         
+        logger.info(f"parse_text returning {len(results)} lab values")
         return results
     
     def parse_table_data(self, rows: List[List[str]]) -> List[Dict[str, Any]]:
@@ -422,33 +825,61 @@ class StructuredParser:
             "age": None,
             "gender": None,
             "date": None,
-            "report_id": None
+            "report_id": None,
+            "registration_number": None
         }
         
-        lines = text.split('\n')[:20]  # Check first 20 lines
+        lines = text.split('\n')[:30]  # Check first 30 lines
         
         for line in lines:
             line_lower = line.lower()
             
-            # Name
-            if 'name' in line_lower and ':' in line:
+            # Name with prefix (Mrs, Mr, Ms, etc.)
+            name_prefix_match = re.search(
+                r'(Mrs?|Ms|Miss|Dr|Master)\.?\s+([A-Z][A-Za-z\s]+?)(?:\s+Reg|\s+\d+\s*Y|\s*$)',
+                line, re.IGNORECASE
+            )
+            if name_prefix_match and not info["name"]:
+                info["name"] = f"{name_prefix_match.group(1)} {name_prefix_match.group(2)}".strip()
+            
+            # Name with colon
+            if not info["name"] and 'name' in line_lower and ':' in line:
                 name_match = re.search(r'name\s*[:\-]\s*(.+)', line, re.IGNORECASE)
                 if name_match:
                     info["name"] = name_match.group(1).strip()
             
-            # Age
-            age_match = re.search(r'age\s*[:\-]?\s*(\d+)\s*(yrs?|years?)?', line, re.IGNORECASE)
-            if age_match:
-                info["age"] = int(age_match.group(1))
+            # Patient Name: format
+            if not info["name"]:
+                patient_match = re.search(r'patient\s*[:\-]?\s*(.+)', line, re.IGNORECASE)
+                if patient_match:
+                    info["name"] = patient_match.group(1).strip()
             
-            # Gender
-            if re.search(r'\b(male|female|m|f)\b', line_lower):
-                if 'male' in line_lower or (line_lower.split() and 'm' in line_lower.split()):
-                    info["gender"] = "male"
-                elif 'female' in line_lower or (line_lower.split() and 'f' in line_lower.split()):
+            # Age with Y/Year format (e.g., "48 Y/Female")
+            age_gender_match = re.search(r'(\d+)\s*[Yy](?:rs?|ears?)?[\/\s]*(Male|Female|M|F)', line, re.IGNORECASE)
+            if age_gender_match:
+                info["age"] = int(age_gender_match.group(1))
+                gender = age_gender_match.group(2).lower()
+                info["gender"] = "female" if gender in ['female', 'f'] else "male"
+            
+            # Age standalone
+            if not info["age"]:
+                age_match = re.search(r'age\s*[:\-]?\s*(\d+)\s*(yrs?|years?)?', line, re.IGNORECASE)
+                if age_match:
+                    info["age"] = int(age_match.group(1))
+            
+            # Gender standalone
+            if not info["gender"] and re.search(r'\b(male|female)\b', line_lower):
+                if 'female' in line_lower:
                     info["gender"] = "female"
+                elif 'male' in line_lower:
+                    info["gender"] = "male"
             
-            # Date
+            # Registration Number (Reg No: 1966830)
+            reg_match = re.search(r'reg\.?\s*no\.?\s*[:\-]?\s*(\d+)', line, re.IGNORECASE)
+            if reg_match and not info["registration_number"]:
+                info["registration_number"] = reg_match.group(1)
+            
+            # Date (various formats)
             date_match = re.search(
                 r'(\d{1,2}[\/\-\.]\d{1,2}[\/\-\.]\d{2,4})',
                 line
@@ -456,9 +887,9 @@ class StructuredParser:
             if date_match and not info["date"]:
                 info["date"] = date_match.group(1)
             
-            # Report ID
-            id_match = re.search(r'(report|id|ref)\s*[:\-#]?\s*([A-Z0-9\-]+)', line, re.IGNORECASE)
-            if id_match:
+            # Report ID / Req No
+            id_match = re.search(r'(report|req|id|ref)\s*no\.?\s*[:\-]?\s*([A-Z0-9\-]+)', line, re.IGNORECASE)
+            if id_match and not info["report_id"]:
                 info["report_id"] = id_match.group(2)
         
         return info
